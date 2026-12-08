@@ -36,11 +36,11 @@
   },
   "scripts": {
     "build": "bb plugin build",
-    "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "test": "bun --bun vitest run",
+    "typecheck": "bun --bun tsc --noEmit"
   },
   "dependencies": {
-    "zod": "^4.6.5"
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@get-bb/plugin-sdk": "0.6.49",
@@ -52,8 +52,5 @@
     "hono": "^4.13.18",
     "typescript": "^5.7.0",
     "vitest": "^4.1.12"
-  },
-  "allowScripts": {
-    "better-sqlite3@12.11.1": true
   }
 }

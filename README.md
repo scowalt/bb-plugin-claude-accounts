@@ -150,16 +150,14 @@ and pi-claude-bridge 0.9.3.
 ## CI
 
 Woodpecker runs the typecheck, Vitest suite, and a headless plugin build
-on pushes and pull requests. It uses pinned Node 24.20.0, Bun 1.3.11 and bb-app
-0.48.1; no BB server, Claude login, account token, or plugin reload is required.
-The SDK dependency stays at its existing version. The build may report the newer
-CLI's SDK version; it does not update dependencies or publish the generated bundle.
+on pushes and pull requests. It runs in the pinned `oven/bun` 1.4.4 image with
+bb-app 0.48.1; no BB server, Claude login, account token, or plugin reload is
+required. The SDK dependency stays at its existing version. The build may report
+the newer CLI's SDK version; it does not update dependencies or publish the
+generated bundle.
 
-The existing `package-lock.json` remains authoritative. Pinned Bun imports it for
-its frozen install; its generated `bun.lock` is a disposable build artifact, not a
-second maintained lock. Npm only bootstraps the pinned Bun CLI in CI. The Node
-image's matching node-gyp and system Python build native tool dependencies without
-using a developer machine's global toolchain.
+`bun.lock` is the only lockfile and CI installs with `--frozen-lockfile`. Nothing
+in the repository pins or runs Node.js.
 
 Install the staged secret-scanning hook before committing:
 
@@ -172,9 +170,9 @@ mise exec -- lefthook install
 ## Development
 
 ```sh
-npm install
-npm run typecheck
-npm test
+bun install
+bun run typecheck
+bun run test
 bb plugin build
 bb plugin reload claude-accounts
 ```
