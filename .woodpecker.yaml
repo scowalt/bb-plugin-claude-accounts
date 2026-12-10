@@ -1,0 +1,14 @@
+when:
+  - event: [push, pull_request]
+
+labels:
+  ci_os: linux
+
+steps:
+  - name: typecheck-test-build
+    image: oven/bun:1.4.4-debian@sha256:93d5032fe06d163427822dc1598f420363759bb18155c9cc90eb1be05a64a19e
+    commands:
+      - bun install --frozen-lockfile --ignore-scripts
+      - bun run typecheck
+      - bun run test
+      - bunx --bun --package bb-app@0.48.1 bb plugin build

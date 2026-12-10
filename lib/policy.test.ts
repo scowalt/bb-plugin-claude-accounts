@@ -20,6 +20,7 @@ function account(overrides: Partial<Candidate> & Pick<Candidate, "name">): Candi
     windows: windows(10, 10),
     blockedUntil: null,
     blockedFamilies: {},
+    recentPlacements: 0,
     ...overrides,
   };
 }
@@ -86,7 +87,24 @@ describe("pickAccount", () => {
       candidates: [A({ windows: windows(98, 17) }), B({ windows: windows(99, 0) })],
       pin: "A",
     });
-    expect(result).toMatchObject({ account: "A", reason: "waiting", ready: false, readyAt: NOW + 3 * 3_600_000 });
+    expect(result).toMatchObject({
+      account: "A",
+      reason: "waiting",
+      ready: false,
+      readyAt: NOW + 3 * 3_600_000,
+      readyAccount: "A",
+    });
+  });
+
+  it("names the account that frees up first, even when the thread stays on another", () => {
+    const result = pick({
+      candidates: [
+        A({ windows: windows(99, 17).map((window) => (window.kind === "session" ? { ...window, resetsAt: inHours(1) } : window)) }),
+        B({ blockedUntil: NOW + 5 * 3_600_000 }),
+      ],
+      pin: "B",
+    });
+    expect(result).toMatchObject({ account: "B", reason: "waiting", readyAt: NOW + 3_600_000, readyAccount: "A" });
   });
 
   it("starts an unpinned thread on the account that frees up first when all are full", () => {
@@ -100,7 +118,7 @@ describe("pickAccount", () => {
         }),
       ],
     });
-    expect(result).toMatchObject({ account: "B", reason: "waiting", readyAt: NOW + 3_600_000 });
+    expect(result).toMatchObject({ account: "B", reason: "waiting", readyAt: NOW + 3_600_000, readyAccount: "B" });
   });
 
   it("moves only threads of the model family whose weekly allowance is spent", () => {
@@ -137,6 +155,38 @@ describe("pickAccount", () => {
 
   it("prefers the smallest plan for models that ask for it", () => {
     expect(pick({ candidates: [A(), B()], preferSmall: true })).toMatchObject({ account: "B", reason: "new" });
+  });
+
+  it("spreads a burst of new threads across equal plans", () => {
+    const C = (overrides: Partial<Candidate> = {}) => account({ name: "C", order: 2, weight: 20, ...overrides });
+    expect(pick({ candidates: [A({ recentPlacements: 1 }), C()] })).toMatchObject({ account: "C", reason: "new" });
+    expect(pick({ candidates: [A({ recentPlacements: 1 }), C({ recentPlacements: 1 })] }).account).toBe("A");
+  });
+
+  it("sends a burst to a smaller plan only once the larger plan has taken its share", () => {
+    const small = (recentPlacements = 0) => account({ name: "S", order: 2, weight: 5, recentPlacements });
+    expect(pick({ candidates: [A({ recentPlacements: 2 }), small()] }).account).toBe("A");
+    const result = pick({ candidates: [A({ recentPlacements: 4 }), small()] });
+    expect(result).toMatchObject({ account: "S", reason: "new" });
+    expect(result.detail).toBe(
+      "Starts on S, the plan with headroom that recent threads load least for its size (recently placed: S 0, A 4).",
+    );
+  });
+
+  it("moves a pinned thread to the account recent threads load least", () => {
+    const busy = account({ name: "D", order: 2, recentPlacements: 3 });
+    const quiet = account({ name: "C", order: 3, recentPlacements: 0 });
+    expect(pick({ candidates: [A({ windows: windows(98, 17) }), B(), busy, quiet], pin: "A" })).toMatchObject({
+      account: "C",
+      reason: "moved",
+    });
+  });
+
+  it("keeps the smallest plan for models that ask for it, whatever was placed there recently", () => {
+    expect(pick({ candidates: [A(), B({ recentPlacements: 5 })], preferSmall: true })).toMatchObject({
+      account: "B",
+      detail: "Starts on B, the smallest plan with headroom.",
+    });
   });
 
   it("among equal plans, spends the weekly window that resets soonest", () => {

@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-claude-accounts",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "type": "module",
   "description": "Spreads Pi threads across several Claude subscriptions by giving each thread a Claude Code config directory.",
   "license": "MIT",
@@ -36,11 +36,11 @@
   },
   "scripts": {
     "build": "bb plugin build",
-    "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "test": "bun --bun vitest run",
+    "typecheck": "bun --bun tsc --noEmit"
   },
   "dependencies": {
-    "zod": "^4.6.5"
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@get-bb/plugin-sdk": "0.6.49",
@@ -49,12 +49,8 @@
     "@types/react": "^19.3.0",
     "better-sqlite3": "^12.0.0",
     "cron-parser": "^5.5.0",
-    "hono": "^4.11.9",
+    "hono": "^4.13.18",
     "typescript": "^5.7.0",
-    "vitest": "^3.2.7"
-  },
-  "allowScripts": {
-    "better-sqlite3@12.11.1": true,
-    "esbuild@0.28.2": true
+    "vitest": "^4.1.12"
   }
 }

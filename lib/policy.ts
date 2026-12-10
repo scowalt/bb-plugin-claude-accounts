@@ -19,6 +19,8 @@ export interface Candidate {
   blockedUntil: number | null;
   /** A limit failure on one model family blocks that family until this time. */
   blockedFamilies: Readonly<Record<string, number>>;
+  /** Threads placed on the account since about its last usage reading, which does not show their use yet. */
+  recentPlacements: number;
 }
 
 export interface PickInput {
@@ -43,6 +45,8 @@ export interface Pick {
   ready: boolean;
   /** When the first account frees up, if none has headroom now; null when unknown. */
   readyAt: number | null;
+  /** The account that frees up at `readyAt`, which need not be `account`; null when `readyAt` is. */
+  readyAccount: string | null;
 }
 
 interface Blocker {
@@ -92,12 +96,20 @@ function compareNullable(a: number | null, b: number | null): number {
   return a - b;
 }
 
-/** Larger plans first (smaller first with `preferSmall`), then measured before unmeasured, soonest weekly reset, least weekly use, setting order. */
+/**
+ * Known plans before unknown ones. Then the plan that a new thread loads least, (recent placements + 1) / plan size,
+ * so a burst of new threads spreads across accounts in proportion to their plans; with no recent placements that is
+ * simply the larger plan. With `preferSmall`, the smaller plan. Then measured before unmeasured, soonest weekly
+ * reset, least weekly use, setting order.
+ */
 function compare(a: Candidate, b: Candidate, preferSmall: boolean, now: number): number {
-  if (a.weight !== b.weight) {
-    if (a.weight === null) return 1;
-    if (b.weight === null) return -1;
-    return preferSmall ? a.weight - b.weight : b.weight - a.weight;
+  if (a.weight === null || b.weight === null) {
+    if (a.weight !== b.weight) return a.weight === null ? 1 : -1;
+  } else if (preferSmall) {
+    if (a.weight !== b.weight) return a.weight - b.weight;
+  } else {
+    const load = (a.recentPlacements + 1) * b.weight - (b.recentPlacements + 1) * a.weight;
+    if (load !== 0) return load;
   }
   const measured = Number(a.windows === null) - Number(b.windows === null);
   if (measured !== 0) return measured;
@@ -117,6 +129,16 @@ function describe(found: readonly Blocker[]): string {
   return found.map((blocker) => blocker.label).join(", ");
 }
 
+/** Why a new thread starts where it does. */
+function startDetail(best: Candidate, ranked: readonly Candidate[], preferSmall: boolean, tight: string): string {
+  const placed = ranked.filter((candidate) => candidate.recentPlacements > 0);
+  if (preferSmall || placed.length === 0) {
+    return `Starts on ${best.name}, the ${preferSmall ? "smallest" : "largest"} plan with headroom${tight}.`;
+  }
+  const counts = ranked.map((candidate) => `${candidate.name} ${candidate.recentPlacements}`).join(", ");
+  return `Starts on ${best.name}, the plan with headroom that recent threads load least for its size (recently placed: ${counts})${tight}.`;
+}
+
 export function pickAccount(input: PickInput): Pick {
   const { candidates, family, now, preferSmall } = input;
   const pinned = input.pin === null ? undefined : candidates.find((candidate) => candidate.name === input.pin);
@@ -124,12 +146,14 @@ export function pickAccount(input: PickInput): Pick {
 
   if (pinUsable && input.manualPin) {
     const ready = blockers(pinned, family, input.moveLimits, now).length === 0;
+    const readyAt = ready ? null : usableAt(pinned, family, input.moveLimits, now);
     return {
       account: pinned.name,
       reason: "manual",
       detail: `Pinned to ${pinned.name} by hand.`,
       ready,
-      readyAt: ready ? null : usableAt(pinned, family, input.moveLimits, now),
+      readyAt,
+      readyAccount: readyAt === null ? null : pinned.name,
     };
   }
   const pinBlockers = pinUsable ? blockers(pinned, family, input.moveLimits, now) : [];
@@ -140,6 +164,7 @@ export function pickAccount(input: PickInput): Pick {
       detail: `Stays on ${pinned.name}, which is under the move limits.`,
       ready: true,
       readyAt: null,
+      readyAccount: null,
     };
   }
 
@@ -148,16 +173,18 @@ export function pickAccount(input: PickInput): Pick {
       .filter((candidate) => candidate.available && blockers(candidate, family, limits, now).length === 0)
       .sort((a, b) => compare(a, b, preferSmall, now));
   const roomy = under(input.newLimits);
-  const best = roomy[0] ?? under(input.moveLimits)[0];
+  const ranked = roomy.length > 0 ? roomy : under(input.moveLimits);
+  const best = ranked[0];
   if (best !== undefined) {
     const tight = roomy.length === 0 ? " (every account is past the new-thread limits; this one is still under the move limits)" : "";
     if (input.pin === null) {
       return {
         account: best.name,
         reason: "new",
-        detail: `Starts on ${best.name}, the ${preferSmall ? "smallest" : "largest"} plan with headroom${tight}.`,
+        detail: startDetail(best, ranked, preferSmall, tight),
         ready: true,
         readyAt: null,
+        readyAccount: null,
       };
     }
     const why =
@@ -172,6 +199,7 @@ export function pickAccount(input: PickInput): Pick {
       detail: `Moves from ${input.pin} (${why}) to ${best.name}${tight}.`,
       ready: true,
       readyAt: null,
+      readyAccount: null,
     };
   }
 
@@ -183,13 +211,16 @@ export function pickAccount(input: PickInput): Pick {
       detail: "No configured account is signed in on this machine.",
       ready: false,
       readyAt: null,
+      readyAccount: null,
     };
   }
   const times = new Map(available.map((candidate) => [candidate.name, usableAt(candidate, family, input.newLimits, now)]));
-  const soonest = [...times.values()].reduce<number | null>(
-    (earliest, at) => (at !== null && (earliest === null || at < earliest) ? at : earliest),
-    null,
-  );
+  // Unknown reset times sort last, so the first account frees up soonest whenever any time is known.
+  const first = [...available].sort(
+    (a, b) => compareNullable(times.get(a.name) ?? null, times.get(b.name) ?? null) || compare(a, b, preferSmall, now),
+  )[0]!;
+  const soonest = times.get(first.name) ?? null;
+  const readyAccount = soonest === null ? null : first.name;
   if (pinUsable) {
     return {
       account: pinned.name,
@@ -197,16 +228,15 @@ export function pickAccount(input: PickInput): Pick {
       detail: `No account has headroom (${pinned.name}: ${describe(pinBlockers)}); stays on ${pinned.name}.`,
       ready: false,
       readyAt: soonest,
+      readyAccount,
     };
   }
-  const first = [...available].sort(
-    (a, b) => compareNullable(times.get(a.name) ?? null, times.get(b.name) ?? null) || compare(a, b, preferSmall, now),
-  )[0]!;
   return {
     account: first.name,
     reason: "waiting",
     detail: `No account has headroom; starts on ${first.name}, which frees up first.`,
     ready: false,
     readyAt: soonest,
+    readyAccount,
   };
 }

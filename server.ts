@@ -4,16 +4,18 @@
 // Each account is a Claude Code config directory signed in with `CLAUDE_CONFIG_DIR=<dir> claude`.
 // Every turn, the `pi` provider's environment gets CLAUDE_CONFIG_DIR for the thread's account;
 // the machine's default `~/.claude` gets no variable at all. A Claude limit failure moves the
-// thread to another account and queues a retry. Usage is read on each machine by the host entry
-// and published through bb's provider-usage.v1 contract.
+// thread to another account and queues a retry, which is dropped if the thread starts another
+// turn first. Usage is read on each machine by the host entry and published through bb's
+// provider-usage.v1 contract.
 import { setTimeout as delay } from "node:timers/promises";
 import { PluginCliError, cliCommand, defineCli, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { parseAccounts, parseModelPatterns, type AccountSpec } from "./lib/accounts";
 import { hostContract } from "./lib/contract";
 import { Engine, type EngineSettings, type HostDirectoryClient } from "./lib/engine";
-import { formatExplanation, formatStatus } from "./lib/format";
+import { formatAccounts, formatExplanation, formatStatus } from "./lib/format";
 import { retryAvailabilityContract, retryAvailabilityMethod } from "./lib/retry-contract";
+import { signedOutListMethod, signedOutRpcContract } from "./lib/signed-out-contract";
 import {
   usageFetchMethod,
   usageListMethod,
@@ -130,6 +132,7 @@ export default async function plugin(bb: BbPluginApi) {
   const host: HostDirectoryClient = {
     inspect: (hostId, directories, signal) => hostClient.call("inspect", { directories }, { hostId, signal }),
     readUsage: (hostId, directory, signal) => hostClient.call("readUsage", { directory }, { hostId, signal }),
+    readPlan: (hostId, directory, signal) => hostClient.call("readPlan", { directory }, { hostId, signal }),
   };
   const engine = new Engine({
     kv: bb.storage.kv,
@@ -141,7 +144,20 @@ export default async function plugin(bb: BbPluginApi) {
   await engine.load();
 
   bb.providers.experimental_contributeEnv("pi", (context) => engine.resolveEnv(context));
+  // bb resolves the environment before it writes the turn's request event, so this hook is where the
+  // turn's model, and whether the message joins a running turn, are known in time. It only listens:
+  // every message proceeds, whatever happens here.
+  bb.experimental_hooks.on("message.dispatch", (context) => {
+    try {
+      engine.noteDispatch(context.thread.id, context.requestedExecution.model, context.attempt);
+    } catch {
+      // Routing falls back to the thread's last request.
+    }
+    return { action: "proceed" };
+  });
   bb.events.on("turn.failed", (event) => engine.onTurnFailed(event));
+  bb.events.on("thread.active", ({ thread }) => engine.onThreadActive(thread.id));
+  bb.events.on("message.cancelled", ({ entry }) => engine.onQueuedMessageCancelled(entry.threadId, entry.id));
   bb.events.on("thread.idle", ({ thread }) => engine.onThreadIdle(thread.id));
   bb.events.on("thread.deleted", ({ thread }) => engine.forgetThread(thread.id));
   settings.onChange(() => {
@@ -179,7 +195,8 @@ export default async function plugin(bb: BbPluginApi) {
         };
       },
       async [usageFetchMethod]({ resourceId, refresh }): Promise<UsageMeasurement> {
-        const spec = (await engineSettings()).accounts.find((candidate) => candidate.name === resourceId);
+        // Discovered accounts are part of the rotation too, so they must be readable here as well.
+        const spec = (await engine.settingsView()).accounts.find((candidate) => candidate.name === resourceId);
         if (!spec) throw new Error("Usage resource no longer exists.");
         if (refresh) await engine.refreshUsage(spec);
         const resource = (await engine.usageResources()).find((candidate) => candidate.spec.name === resourceId);
@@ -213,6 +230,15 @@ export default async function plugin(bb: BbPluginApi) {
   );
 
   bb.rpc.register(
+    signedOutRpcContract,
+    { [signedOutListMethod]: async () => ({ machines: await engine.signedOutList() }) },
+    {
+      experimental_discoverable: true,
+      experimental_description: "Machines where a Claude account Claude Accounts manages has no usable login.",
+    },
+  );
+
+  bb.rpc.register(
     retryAvailabilityContract,
     { [retryAvailabilityMethod]: ({ threadId }) => engine.availability(threadId) },
     {
@@ -240,6 +266,14 @@ export default async function plugin(bb: BbPluginApi) {
       root: statusCommand(),
       commands: {
         status: statusCommand(),
+        accounts: cliCommand({
+          summary: "List every account in use, including directories a machine discovered",
+          options: { json },
+          async run(input) {
+            const status = await engine.status();
+            return { exitCode: 0, stdout: input.options.json ? JSON.stringify(status.accounts) : formatAccounts(status) };
+          },
+        }),
         explain: cliCommand({
           summary: "Explain which account a thread uses, why, and what its next turn would pick",
           positionals: [{ name: "thread", description: "Thread id; defaults to the current thread" }],
@@ -292,10 +326,10 @@ export default async function plugin(bb: BbPluginApi) {
           },
         }),
         refresh: cliCommand({
-          summary: "Re-check every machine's logins and read every account's usage now",
+          summary: "Re-check every machine's logins and read every account's usage and plan now",
           options: { json },
           async run(input) {
-            await engine.refreshAll();
+            await engine.refreshAll(undefined, true);
             const status = await engine.status();
             return { exitCode: 0, stdout: input.options.json ? JSON.stringify(status) : formatStatus(status, Date.now()) };
           },
