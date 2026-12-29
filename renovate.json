@@ -2,5 +2,12 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["config:recommended"],
   "automerge": false,
-  "minimumReleaseAge": "7 days"
+  "minimumReleaseAge": "7 days",
+  "packageRules": [
+    {
+      "description": "Match the Hono peer dependency of @get-bb/plugin-sdk",
+      "matchPackageNames": ["hono"],
+      "allowedVersions": "^4.11.9"
+    }
+  ]
 }
