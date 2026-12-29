@@ -149,15 +149,14 @@ and pi-claude-bridge 0.9.3.
 
 ## CI
 
-Woodpecker runs the typecheck, Vitest suite, and a headless plugin build
-on pushes and pull requests. It runs in the pinned `oven/bun` 1.4.4 image with
-bb-app 0.48.1; no BB server, Claude login, account token, or plugin reload is
-required. The SDK dependency stays at its existing version. The build may report
-the newer CLI's SDK version; it does not update dependencies or publish the
-generated bundle.
+On pushes and pull requests, Woodpecker installs dependencies from `bun.lock`
+with `--frozen-lockfile`. It runs the typecheck and Vitest, then builds the
+plugin. To check Git installs, Woodpecker removes `node_modules` and `dist`,
+runs npm with bb's Git install flags, and rebuilds without dev or optional
+dependencies.
 
-`bun.lock` is the only lockfile and CI installs with `--frozen-lockfile`. Nothing
-in the repository pins or runs Node.js.
+CI runs `bb-app@0.48.1` and its bundled npm under Bun 1.4.4. Neither build
+needs Node.js, a bb server, or a Claude login. CI does not publish the bundles.
 
 Install the staged secret-scanning hook before committing:
 
