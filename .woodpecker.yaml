@@ -11,4 +11,9 @@ steps:
       - bun install --frozen-lockfile --ignore-scripts
       - bun run typecheck
       - bun run test
-      - bunx --bun --package bb-app@0.48.1 bb plugin build
+      - bb_dir=$(mktemp -d)
+      - bun add --cwd "$bb_dir" --ignore-scripts bb-app@0.48.1
+      - bun --bun "$bb_dir/node_modules/.bin/bb" plugin build
+      - rm -rf node_modules dist
+      - bun --bun "$bb_dir/node_modules/npm/bin/npm-cli.js" install --prefix "$PWD" --ignore-scripts --omit=dev --omit=optional --no-audit --no-fund
+      - bun --bun "$bb_dir/node_modules/.bin/bb" plugin build
